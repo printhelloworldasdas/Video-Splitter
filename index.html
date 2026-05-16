@@ -5,7 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Video Splitter</title>
 
-  <script src="https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.6/dist/ffmpeg.min.js"></script>
+  <script type="module">
+    import { FFmpeg } from 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/+esm';
+    import { fetchFile } from 'https://cdn.jsdelivr.net/npm/@ffmpeg/util@0.12.1/+esm';
+
+    window.FFmpegModule = { FFmpeg, fetchFile };
+  </script>
 
   <style>
     * {
@@ -106,6 +111,233 @@
       margin-top: 25px;
       display: flex;
       flex-direction: column;
+      gap: 10px;
+    }
+
+    .download-link {
+      background: #252525;
+      padding: 12px;
+      border-radius: 10px;
+      text-decoration: none;
+      color: white;
+      transition: 0.2s;
+    }
+
+    .download-link:hover {
+      background: #333;
+    }
+
+    .progress-bar {
+      width: 100%;
+      height: 18px;
+      background: #2a2a2a;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 15px;
+    }
+
+    .progress-fill {
+      width: 0%;
+      height: 100%;
+      background: #4f46e5;
+      transition: width 0.2s;
+    }
+
+    .small {
+      font-size: 0.9rem;
+      opacity: 0.8;
+      margin-top: 8px;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Video Splitter</h1>
+
+    <div class="upload-box">
+      <p>Sube tu vídeo</p>
+      <input type="file" id="videoInput" accept="video/*" />
+    </div>
+
+    <div class="controls">
+      <div>
+        <label>Duración de cada parte (minutos)</label>
+        <input type="number" id="minutes" placeholder="Ejemplo: 35" min="1" />
+      </div>
+
+      <button id="splitBtn">Dividir vídeo</button>
+    </div>
+
+    <div class="progress-bar">
+      <div class="progress-fill" id="progressFill"></div>
+    </div>
+
+    <div id="status"></div>
+    <div class="small">Compatible con móvil Android y PC. En iPhone puede ir lento con vídeos grandes.</div>
+
+    <div id="downloads"></div>
+  </div>
+
+  <script type="module">
+    const { FFmpeg, fetchFile } = window.FFmpegModule;
+
+    const splitBtn = document.getElementById('splitBtn');
+    const statusEl = document.getElementById('status');
+    const downloadsEl = document.getElementById('downloads');
+    const progressFill = document.getElementById('progressFill');
+
+    let ffmpeg = null;
+
+    async function loadFFmpeg() {
+      if (ffmpeg) return ffmpeg;
+
+      ffmpeg = new FFmpeg();
+
+      ffmpeg.on('progress', ({ progress }) => {
+        const percent = Math.round(progress * 100);
+        progressFill.style.width = percent + '%';
+      });
+
+      statusEl.innerText = 'Cargando FFmpeg...';
+
+      await ffmpeg.load({
+        coreURL: 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm/ffmpeg-core.js',
+        wasmURL: 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm/ffmpeg-core.wasm'
+      });
+
+      statusEl.innerText = 'FFmpeg cargado.';
+
+      return ffmpeg;
+    }
+
+    function formatTime(seconds) {
+      const hrs = Math.floor(seconds / 3600);
+      const mins = Math.floor((seconds % 3600) / 60);
+      const secs = Math.floor(seconds % 60);
+
+      return [hrs, mins, secs]
+        .map(v => String(v).padStart(2, '0'))
+        .join(':');
+    }
+
+    function getVideoDuration(file) {
+      return new Promise((resolve) => {
+        const video = document.createElement('video');
+        video.preload = 'metadata';
+
+        video.onloadedmetadata = () => {
+          URL.revokeObjectURL(video.src);
+          resolve(video.duration);
+        };
+
+        video.src = URL.createObjectURL(file);
+      });
+    }
+
+    splitBtn.addEventListener('click', async () => {
+      try {
+        downloadsEl.innerHTML = '';
+        progressFill.style.width = '0%';
+
+        const fileInput = document.getElementById('videoInput');
+        const minutes = parseInt(document.getElementById('minutes').value);
+
+        if (!fileInput.files[0]) {
+          alert('Sube un vídeo primero.');
+          return;
+        }
+
+        if (!minutes || minutes <= 0) {
+          alert('Pon una duración válida.');
+          return;
+        }
+
+        splitBtn.disabled = true;
+
+        const file = fileInput.files[0];
+
+        const ffmpegInstance = await loadFFmpeg();
+
+        statusEl.innerText = 'Leyendo vídeo...';
+
+        await ffmpegInstance.writeFile(file.name, await fetchFile(file));
+
+        const duration = await getVideoDuration(file);
+
+        const partLength = minutes * 60;
+        const totalParts = Math.ceil(duration / partLength);
+
+        statusEl.innerText = `Creando ${totalParts} partes...`;
+
+        for (let i = 0; i < totalParts; i++) {
+          const start = i * partLength;
+          const outputName = `part_${i + 1}.mp4`;
+
+          statusEl.innerText = `Procesando parte ${i + 1}/${totalParts}`;
+
+          await ffmpegInstance.exec([
+            '-ss', formatTime(start),
+            '-i', file.name,
+            '-t', formatTime(partLength),
+            '-c', 'copy',
+            outputName
+          ]);
+
+          const data = await ffmpegInstance.readFile(outputName);
+
+          const blob = new Blob([data.buffer], { type: 'video/mp4' });
+          const url = URL.createObjectURL(blob);
+
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = outputName;
+          link.className = 'download-link';
+          link.innerText = `Descargar ${outputName}`;
+
+          downloadsEl.appendChild(link);
+        }
+
+        statusEl.innerText = 'Vídeo dividido correctamente.';
+        progressFill.style.width = '100%';
+
+      } catch (err) {
+        console.error(err);
+        statusEl.innerText = 'Error procesando el vídeo.';
+      } finally {
+        splitBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
+```
+
+## Cómo usarlo
+
+1. Guarda el archivo como `index.html`
+2. Ábrelo en Chrome o Edge
+3. Sube un vídeo
+4. Escribe los minutos de cada parte
+5. Pulsa `Dividir vídeo`
+6. Descarga cada parte por separado
+
+## Ejemplo
+
+* Vídeo: 1h 15m
+* Partes: 35 minutos
+
+Resultado:
+
+* part_1.mp4 → 35m
+* part_2.mp4 → 35m
+* part_3.mp4 → 5m
+
+## Importante
+
+* Los vídeos muy grandes pueden tardar bastante porque todo ocurre en el navegador.
+* Funciona mejor en PC.
+* No sube vídeos a internet.
       gap: 10px;
     }
 
